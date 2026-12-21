@@ -23,8 +23,324 @@
          if (colApara >= 0 || colRecup >= 0) {           const prod = colMat >= 0 ? String(cols[colMat] || '').trim() : 'Produto Importado';           const qd = colQuad >= 0 ? String(cols[colQuad] || '').trim() : 'QUADRA F - SEGREGADO';           const ap = colApara >= 0 ? parseNumberPtBr(cols[colApara]) : 0;           const rc = colRecup >= 0 ? parseNumberPtBr(cols[colRecup]) : 0;           if (!Number.isNaN(ap) || !Number.isNaN(rc)) {             const existingAp = APARA_STOCK_DB.find(x => x.produto.toLowerCase() === prod.toLowerCase());             if (existingAp) {               if (!Number.isNaN(ap)) existingAp.aparaKg = ap;               if (!Number.isNaN(rc)) existingAp.recuperadoKg = rc;               if (qd) existingAp.quadra = qd;             } else {               APARA_STOCK_DB.push({ produto: prod, quadra: qd, aparaKg: ap || 0, recuperadoKg: rc || 0 });             }           }         }          const mat = (colMat >= 0 ? String(cols[colMat] || '') : String(cols[0] || '')).trim();         const quad = (colQuad >= 0 ? String(cols[colQuad] || '') : String(cols[1] || '')).trim().toUpperCase();         const kgVal = colKg >= 0 ? parseNumberPtBr(cols[colKg]) : parseNumberPtBr(cols[2]);          if (!mat || Number.isNaN(kgVal)) return;          let r = RESINS_DB.find(x => x.id.toLowerCase() === mat.toLowerCase());         if (!r) {           r = {             id: mat,             class: colClass >= 0 && cols[colClass] ? String(cols[colClass]).trim().toUpperCase() : 'BAIXA INDUSTRIAL',             supplier: colSup >= 0 && cols[colSup] ? String(cols[colSup]).trim() : 'Fornecedor Importado',             mfi: colMfi >= 0 && !Number.isNaN(parseNumberPtBr(cols[colMfi])) ? parseNumberPtBr(cols[colMfi]) : 1.00,             density: colDens >= 0 && !Number.isNaN(parseNumberPtBr(cols[colDens])) ? parseNumberPtBr(cols[colDens]) : 0.920,             app: 'Importado via planilha',             quadras: {}           };           RESINS_DB.push(r);         } else {           if (colClass >= 0 && cols[colClass]) r.class = String(cols[colClass]).trim().toUpperCase();           if (colSup >= 0 && cols[colSup]) r.supplier = String(cols[colSup]).trim();           if (colMfi >= 0 && !Number.isNaN(parseNumberPtBr(cols[colMfi]))) r.mfi = parseNumberPtBr(cols[colMfi]);           if (colDens >= 0 && !Number.isNaN(parseNumberPtBr(cols[colDens]))) r.density = parseNumberPtBr(cols[colDens]);         }          const targetQuad = quad || Object.keys(r.quadras)[0] || 'QUADRA A1';         r.quadras[targetQuad] = kgVal;         updatedCount++;         updatedKgSum += kgVal;          if (colLote >= 0 && cols[colLote]) {           const loteNum = String(cols[colLote]).trim();           const sacNum = colSac >= 0 && cols[colSac] ? String(cols[colSac]).trim() : `SAC-${addedLots + 1}`;           const existingLot = LOTS_DB.find(l => l.loteResina === loteNum && l.resina.toLowerCase() === mat.toLowerCase());           if (existingLot) {             existingLot.kg = kgVal;             existingLot.quadra = targetQuad;             existingLot.loteSacaria = sacNum;           } else {             LOTS_DB.push({ loteResina: loteNum, loteSacaria: sacNum, resina: r.id, quadra: targetQuad, kg: kgVal });             addedLots++;           }         }       });        document.getElementById('hdr-source').textContent = filename;       const status = document.getElementById('importStatusBanner');       status.textContent = `✓ Planilha "${filename}" importada com sucesso: ${updatedCount} linha(s) atualizada(s) (${fmtInt(updatedKgSum)} kg consolidados)${addedLots ? ` • ${addedLots} novo(s) lote(s)` : ''}.`;       status.classList.remove('hidden');        renderTab1();       renderTdsTab();       renderFormulationTab();       renderFispqTab();       showToast(`${filename}: ${updatedCount} registro(s) atualizado(s) (${fmtInt(updatedKgSum)} kg)!`);     }      async function readZipEntryText(buf, entryName) {       const view = new DataView(buf);       const bytes = new Uint8Array(buf);       let eocd = -1;       for (let i = bytes.length - 22; i >= Math.max(0, bytes.length - 65557); i--) {         if (view.getUint32(i, true) === 0x06054b50) { eocd = i; break; }       }       if (eocd < 0) return null;       const cdOffset = view.getUint32(eocd + 16, true);       const total = view.getUint16(eocd + 10, true);       let p = cdOffset;       const dec = new TextDecoder('utf-8');       for (let i = 0; i < total; i++) {         if (view.getUint32(p, true) !== 0x02014b50) break;         const method = view.getUint16(p + 10, true);         const compSize = view.getUint32(p + 20, true);         const nameLen = view.getUint16(p + 28, true);         const extraLen = view.getUint16(p + 30, true);         const commentLen = view.getUint16(p + 32, true);         const localOff = view.getUint32(p + 42, true);         const name = dec.decode(bytes.subarray(p + 46, p + 46 + nameLen));         if (name === entryName) {           const lNameLen = view.getUint16(localOff + 26, true);           const lExtraLen = view.getUint16(localOff + 28, true);           const dataStart = localOff + 30 + lNameLen + lExtraLen;           const comp = bytes.subarray(dataStart, dataStart + compSize);           if (method === 0) return dec.decode(comp);           if (method === 8 && typeof DecompressionStream !== 'undefined') {             const ds = new DecompressionStream('deflate-raw');             const stream = new Blob([comp]).stream().pipeThrough(ds);             return await new Response(stream).text();           }           return null;         }         p += 46 + nameLen + extraLen + commentLen;       }       return null;     }      function parseXlsxColIndex(ref) {       const letters = (ref || '').replace(/\d+/g, '').toUpperCase();       let idx = 0;       for (let i = 0; i < letters.length; i++) {         idx = idx * 26 + (letters.charCodeAt(i) - 64);       }       return idx - 1;     }      async function processUploadedFile(file) {       const lower = file.name.toLowerCase();       if (lower.endsWith('.xlsx')) {         try {           const buf = await file.arrayBuffer();           const parser = new DOMParser();           const ssXml = await readZipEntryText(buf, 'xl/sharedStrings.xml');           const shared = [];           if (ssXml) {             const ssDoc = parser.parseFromString(ssXml, 'application/xml');             ssDoc.querySelectorAll('si').forEach(si => shared.push(si.textContent || ''));           }            let targetSheet = 'xl/worksheets/sheet1.xml';           const wbXml = await readZipEntryText(buf, 'xl/workbook.xml');           if (wbXml) {             const wbDoc = parser.parseFromString(wbXml, 'application/xml');             const sheets = wbDoc.querySelectorAll('sheet');             if (sheets.length > 0) {               targetSheet = 'xl/worksheets/sheet1.xml';             }           }            const shXml = await readZipEntryText(buf, targetSheet);           if (!shXml) {             showToast('Não foi possível ler a aba principal do .xlsx. Salve como .csv se preferir.');             return;           }           const shDoc = parser.parseFromString(shXml, 'application/xml');           const rows = [];           shDoc.querySelectorAll('row').forEach(rowEl => {             const cols = [];             rowEl.querySelectorAll('c').forEach(c => {               const ref = c.getAttribute('r') || '';               const ci = ref ? parseXlsxColIndex(ref) : cols.length;               const t = c.getAttribute('t');               const v = c.querySelector('v');               const isStr = c.querySelector('is');               let val = '';               if (t === 'inlineStr' && isStr) val = isStr.textContent || '';               else if (v) val = t === 's' ? (shared[Number(v.textContent)] || '') : v.textContent;               cols[ci] = val;             });             if (cols.length) rows.push(cols);           });           applyImportedRows(rows, file.name);         } catch (err) {           showToast('Erro ao descompactar .xlsx offline. Utilize o formato .csv.');         }         return;       }        const reader = new FileReader();       reader.onload = e => {         const text = String(e.target.result || '').replace(/^\uFEFF/, '');         const firstLine = text.split(/\r?\n/)[0] || '';         const sep = firstLine.includes(';') ? ';' : firstLine.includes('\t') ? '\t' : ',';         const rows = text.split(/\r?\n/).map(l => l.trim()).filter(Boolean)           .map(line => line.split(sep).map(c => c.trim().replace(/^"|"$/g, '')));         applyImportedRows(rows, file.name);       };       reader.readAsText(file, 'utf-8');     }
      function renderTdsTab() {       const q = (document.getElementById('tds-search').value || '').trim().toLowerCase();       const list = RESINS_DB.filter(r =>         !q ||         r.id.toLowerCase().includes(q) ||         r.class.toLowerCase().includes(q) ||         r.supplier.toLowerCase().includes(q) ||         (r.app || '').toLowerCase().includes(q)       );       document.getElementById('tbody-tds').innerHTML = list.map(r => {         const meta = CLASS_META[r.class] || { bg: '#64748b', fg: '#fff' };         const sr = r.id.replace(/'/g, "\\'");         return `           <tr>             <td class="mono" style="font-weight:900;">${r.id}</td>             <td><span class="pill-badge" style="background:${meta.bg};color:${meta.fg};">${r.class}</span></td>             <td>${r.supplier}</td>             <td class="text-right mono">${fmtDec(r.mfi, 2)}</td>             <td class="text-right mono">${fmtDec(r.density, 3)}</td>             <td class="text-right mono">${fmtInt(resinTotalKg(r))}</td>             <td style="font-size:11.5px;color:var(--text-sec);">${r.app || '—'}</td>             <td class="text-center"><button type="button" class="btn btn-outline btn-sm" onclick="openTdsDetailModal('${sr}')">Ver / Editar</button></td>           </tr>         `;       }).join('');     }      function openTdsDetailModal(id) {       const r = RESINS_DB.find(x => x.id === id);       if (!r) return;       const meta = CLASS_META[r.class] || { bg: '#64748b', fg: '#fff' };       document.getElementById('tdsModalTitle').textContent = `TDS — ${r.id}`;       document.getElementById('tdsModalBody').innerHTML = `         <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:12px;">           <span class="pill-badge" style="background:${meta.bg};color:${meta.fg};font-size:11px;padding:4px 10px;">${r.class}</span>           <span style="font-size:12px;color:var(--muted);">Petroquímica: <strong>${r.supplier}</strong></span>         </div>         <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:10px;margin-bottom:12px;">           <div class="kpi"><div class="kpi-lbl">Fluidez MFI</div><div class="kpi-num mono">${fmtDec(r.mfi, 2)}</div><div class="kpi-sub">g/10 min (190°C/2,16kg)</div></div>           <div class="kpi"><div class="kpi-lbl">Densidade</div><div class="kpi-num mono">${fmtDec(r.density, 3)}</div><div class="kpi-sub">g/cm³</div></div>           <div class="kpi"><div class="kpi-lbl">Saldo em Estoque</div><div class="kpi-num mono">${fmtInt(resinTotalKg(r))}</div><div class="kpi-sub">kg disponíveis</div></div>         </div>         <div style="background:#f8fafc;border:1px solid var(--border);border-radius:10px;padding:10px;margin-bottom:12px;">           <div class="lbl">Aplicação Técnica</div>           <div>${r.app || 'Aplicação industrial padrão.'}</div>         </div>         <form onsubmit="saveTdsEdit(event, '${r.id.replace(/'/g, "\\'")}')" style="border-top:1px solid var(--border);padding-top:12px;">           <div style="font-size:11px;font-weight:900;color:var(--navy);text-transform:uppercase;margin-bottom:8px;">Atualizar Parâmetros TDS</div>           <div style="display:grid;grid-template-columns:1fr 1fr 2fr;gap:8px;margin-bottom:10px;">             <div><label class="lbl">MFI (g/10')</label><input type="number" step="0.01" id="ed-mfi" class="ctrl mono" value="${r.mfi}" required /></div>             <div><label class="lbl">Densidade (g/cm³)</label><input type="number" step="0.001" id="ed-dens" class="ctrl mono" value="${r.density}" required /></div>             <div><label class="lbl">Aplicação</label><input type="text" id="ed-app" class="ctrl" value="${r.app || ''}" /></div>           </div>           <div style="display:flex;justify-content:flex-end;gap:8px;">             <button type="button" class="btn btn-outline" onclick="closeModal('tdsModal')">Fechar</button>             <button type="submit" class="btn btn-emerald">Salvar Alterações</button>           </div>         </form>       `;       document.getElementById('tdsModal').classList.add('open');     }      function saveTdsEdit(ev, id) {       ev.preventDefault();       const r = RESINS_DB.find(x => x.id === id);       if (!r) return;       r.mfi = Number(document.getElementById('ed-mfi').value);       r.density = Number(document.getElementById('ed-dens').value);       r.app = document.getElementById('ed-app').value.trim();       closeModal('tdsModal');       renderTab1();       renderTdsTab();       renderFormulationTab();       showToast(`Parâmetros TDS de ${id} atualizados!`);     }      function openNewResinModal() {       document.getElementById('nr-class').innerHTML = Object.keys(CLASS_META).map(c => `<option value="${c}">${c}</option>`).join('');       document.getElementById('newResinModal').classList.add('open');     }      function submitNewResin(ev) {       ev.preventDefault();       const id = document.getElementById('nr-grade').value.trim();       if (RESINS_DB.some(r => r.id.toLowerCase() === id.toLowerCase())) {         showToast('Essa resina já existe no catálogo.');         return;       }       RESINS_DB.push({         id,         class: document.getElementById('nr-class').value,         supplier: document.getElementById('nr-supplier').value.trim(),         mfi: Number(document.getElementById('nr-mfi').value),         density: Number(document.getElementById('nr-dens').value),         app: document.getElementById('nr-app').value.trim() || 'Resina cadastrada via TDS',         quadras: { [document.getElementById('nr-quadra').value.trim()]: Number(document.getElementById('nr-kg').value) }       });       closeModal('newResinModal');       renderTab1();       renderTdsTab();       renderFormulationTab();       showToast(`Nova resina ${id} cadastrada!`);     }
      const EXT_LETTERS = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H'];     const opMeta = {       lote: 'OP-2026-904',       produto: 'Filme Stretch Cast 8 Camadas (6 Blenders)',       maquina: 'SML 1 — Cast Extrusion',       peso: 25000     };      function emptyExtruders() {       return EXT_LETTERS.map(letter => ({         letter,         layerPct: 0,         blenders: Array.from({ length: 6 }, () => ({ resin: '', pct: 0 }))       }));     }      let extruders = emptyExtruders();      function applyPreset(type) {       extruders = emptyExtruders();       if (type === 'stretch8') {         opMeta.produto = 'Filme Stretch Cast 8 Camadas (6 Blenders)';         [10, 12, 15, 13, 13, 15, 12, 10].forEach((lp, i) => extruders[i].layerPct = lp);         extruders[0].blenders = [           { resin: 'VISTAMAXX 6000', pct: 20 }, { resin: 'MB CLING PIB 205', pct: 10 },           { resin: 'EXCEED 1018MA', pct: 30 }, { resin: 'FLEXUS 9200', pct: 20 },           { resin: 'LL1001AV', pct: 15 }, { resin: 'FP120 CE 02', pct: 5 }         ];         extruders[1].blenders = [           { resin: 'LL1001AV', pct: 40 }, { resin: 'FLEXUS 9200', pct: 25 },           { resin: 'FP120 CE 02', pct: 15 }, { resin: 'ENABLE 2705MC', pct: 10 },           { resin: 'EXCEED 1018MA', pct: 5 }, { resin: 'LL1999', pct: 5 }         ];         extruders[2].blenders = [           { resin: 'FLEXUS 9200', pct: 50 }, { resin: 'LL1001AV', pct: 30 },           { resin: 'ENABLE 2705MC', pct: 20 }, { resin: '', pct: 0 }, { resin: '', pct: 0 }, { resin: '', pct: 0 }         ];         extruders[3].blenders = [           { resin: 'LL1001XBU', pct: 40 }, { resin: 'ENABLE 4002RA', pct: 20 },           { resin: 'FLEXUS 9200', pct: 40 }, { resin: '', pct: 0 }, { resin: '', pct: 0 }, { resin: '', pct: 0 }         ];         extruders[4].blenders = [           { resin: 'LL1001XBU', pct: 45 }, { resin: 'FLEXUS 9200', pct: 35 },           { resin: 'ENABLE 2705MC', pct: 20 }, { resin: '', pct: 0 }, { resin: '', pct: 0 }, { resin: '', pct: 0 }         ];         extruders[5].blenders = [           { resin: 'FP120 CE 02', pct: 40 }, { resin: 'LL1001AV', pct: 40 },           { resin: 'FLEXUS 9200', pct: 20 }, { resin: '', pct: 0 }, { resin: '', pct: 0 }, { resin: '', pct: 0 }         ];         extruders[6].blenders = [           { resin: 'LL1001AV', pct: 50 }, { resin: 'EXCEED 1018MA', pct: 30 },           { resin: 'ENABLE 2705MC', pct: 20 }, { resin: '', pct: 0 }, { resin: '', pct: 0 }, { resin: '', pct: 0 }         ];         extruders[7].blenders = [           { resin: 'EXCEED 1018RK', pct: 40 }, { resin: 'FLEXUS 9211', pct: 35 },           { resin: 'MB DESLIZANTE 1090', pct: 5 }, { resin: 'LL1001XBU', pct: 20 }, { resin: '', pct: 0 }, { resin: '', pct: 0 }         ];       } else if (type === 'shrink5') {         opMeta.produto = 'Filme Shrink Termoencolhível 5 Camadas';         [15, 20, 30, 20, 15, 0, 0, 0].forEach((lp, i) => extruders[i].layerPct = lp);         extruders[0].blenders[0] = { resin: 'TX7003', pct: 60 };         extruders[0].blenders[1] = { resin: 'LL1001XBU', pct: 40 };         extruders[1].blenders[0] = { resin: 'TS7006', pct: 70 };         extruders[1].blenders[1] = { resin: 'GM 9450F', pct: 30 };         extruders[2].blenders[0] = { resin: 'TX7003', pct: 50 };         extruders[2].blenders[1] = { resin: 'LDPE 150E', pct: 30 };         extruders[2].blenders[2] = { resin: 'HE150', pct: 20 };         extruders[3].blenders[0] = { resin: 'TS7006', pct: 70 };         extruders[3].blenders[1] = { resin: 'GM 9450F', pct: 30 };         extruders[4].blenders[0] = { resin: 'TX7003', pct: 60 };         extruders[4].blenders[1] = { resin: 'UF1001DH-GE', pct: 40 };       } else if (type === 'coex6') {         opMeta.produto = 'Coex Técnico 6 Camadas';         [15, 18, 17, 17, 18, 15, 0, 0].forEach((lp, i) => extruders[i].layerPct = lp);         for (let i = 0; i < 6; i++) {           extruders[i].blenders[0] = { resin: 'LL1001XBU', pct: 50 };           extruders[i].blenders[1] = { resin: 'GM 9450F', pct: 30 };           extruders[i].blenders[2] = { resin: 'FB2230', pct: 20 };         }       }       document.getElementById('op-produto').value = opMeta.produto;       renderFormulationTab();       renderFispqTab();       if (type !== 'clear') showToast(`Preset carregado: ${opMeta.produto}`);     }      function updateOp(field, val) { opMeta[field] = val; renderFormulationTab(); }      function calcExtruderStats(ext) {       const sumPct = ext.blenders.reduce((a, b) => a + (b.resin ? Number(b.pct || 0) : 0), 0);       let invDensSum = 0;       let mfiSum = 0;       let activePct = 0;       ext.blenders.forEach(b => {         const p = Number(b.pct || 0);         if (!b.resin || p <= 0) return;         const r = RESINS_DB.find(x => x.id === b.resin);         if (!r) return;         invDensSum += p / r.density;         mfiSum += p * r.mfi;         activePct += p;       });       return {         sumPct,         density: invDensSum > 0 ? activePct / invDensSum : 0,         mfi: activePct > 0 ? mfiSum / activePct : 0       };     }      function getFormulationSummary() {       const totalLayerPct = extruders.reduce((a, e) => a + Number(e.layerPct || 0), 0);       const reqMap = {};       let filmInvDens = 0;       let filmMfiSum = 0;       let filmPctWeight = 0;        extruders.forEach(ext => {         const lp = Number(ext.layerPct || 0);         if (lp <= 0) return;         const st = calcExtruderStats(ext);         if (st.density > 0) {           filmInvDens += lp / st.density;           filmMfiSum += lp * st.mfi;           filmPctWeight += lp;         }         ext.blenders.forEach(b => {           const bp = Number(b.pct || 0);           if (!b.resin || bp <= 0) return;           const sharePct = (lp * bp) / 100;           if (!reqMap[b.resin]) reqMap[b.resin] = 0;           reqMap[b.resin] += sharePct;         });       });        const reqList = Object.entries(reqMap).map(([id, pct]) => {         const r = RESINS_DB.find(x => x.id === id);         const needKg = (opMeta.peso * pct) / 100;         const stockKg = r ? resinTotalKg(r) : 0;         return {           id,           class: r ? r.class : '—',           density: r ? r.density : 0,           mfi: r ? r.mfi : 0,           pct,           needKg,           stockKg,           ok: stockKg >= needKg         };       }).sort((a, b) => b.pct - a.pct);        return {         totalLayerPct,         filmDensity: filmInvDens > 0 ? filmPctWeight / filmInvDens : 0,         filmMfi: filmPctWeight > 0 ? filmMfiSum / filmPctWeight : 0,         reqList,         allOk: reqList.length > 0 && reqList.every(x => x.ok)       };     }      function buildA4Html(sum) {       const activeExts = extruders.filter(e => e.layerPct > 0);       return `         <div class="a4-sheet">           <div style="display:flex;justify-content:space-between;align-items:center;border-bottom:2px solid #000;padding-bottom:5px;margin-bottom:6px;">             <div>               <div style="font-size:13px;font-weight:900;">CONTROLE DE RESINAS — FICHA TÉCNICA DE FORMULAÇÃO</div>               <div style="font-size:8.5px;font-weight:700;">INDÚSTRIA 4.0 • EXTRUSÃO • MANAUS/AM</div>             </div>             <div style="text-align:right;font-size:8px;font-family:monospace;">               <div><strong>OP:</strong> ${opMeta.lote}</div>               <div><strong>EMISSÃO:</strong> ${new Date().toLocaleDateString('pt-BR')}</div>             </div>           </div>            <table class="a4-t">             <tr>               <th>PRODUTO / ESTRUTURA</th>               <th>LINHA / MÁQUINA</th>               <th style="text-align:right;">PESO PROGRAMADO</th>               <th style="text-align:right;">DENSIDADE FILME</th>               <th style="text-align:right;">MFI PONDERADO</th>             </tr>             <tr>               <td><strong>${opMeta.produto}</strong></td>               <td>${opMeta.maquina}</td>               <td style="text-align:right;font-family:monospace;"><strong>${fmtInt(opMeta.peso)} kg</strong></td>               <td style="text-align:right;font-family:monospace;">${fmtDec(sum.filmDensity, 3)} g/cm³</td>               <td style="text-align:right;font-family:monospace;">${fmtDec(sum.filmMfi, 2)} g/10'</td>             </tr>           </table>            <div class="a4-band">COMPOSIÇÃO POR EXTRUSORA ATIVA (BLENDER B1–B6)</div>           <table class="a4-t">             <thead>               <tr>                 <th>EXT.</th>                 <th style="text-align:right;">CAMADA %</th>                 <th>COMPOSIÇÃO DOS BLENDERS (RESINA / % / KG)</th>                 <th style="text-align:right;">DENSIDADE</th>                 <th style="text-align:right;">MFI</th>               </tr>             </thead>             <tbody>               ${activeExts.map(ext => {                 const st = calcExtruderStats(ext);                 const blText = ext.blenders                   .map((b, i) => b.resin && b.pct > 0 ? `B${i+1}: ${b.resin} (${b.pct}% / ${fmtInt((opMeta.peso*ext.layerPct*b.pct)/10000)}kg)` : '')                   .filter(Boolean).join(' • ');                 return `                   <tr>                     <td style="font-weight:900;text-align:center;">${ext.letter}</td>                     <td style="text-align:right;font-family:monospace;font-weight:800;">${fmtDec(ext.layerPct, 1)}%</td>                     <td style="font-size:7.6px;">${blText}</td>                     <td style="text-align:right;font-family:monospace;">${fmtDec(st.density, 3)}</td>                     <td style="text-align:right;font-family:monospace;">${fmtDec(st.mfi, 2)}</td>                   </tr>                 `;               }).join('')}             </tbody>           </table>            <div class="a4-band">REQUISIÇÃO CONSOLIDADA DE MATÉRIA-PRIMA</div>           <table class="a4-t">             <thead>               <tr>                 <th>RESINA</th>                 <th>CLASSIFICAÇÃO</th>                 <th style="text-align:right;">DENSIDADE</th>                 <th style="text-align:right;">MFI</th>                 <th style="text-align:right;">%</th>                 <th style="text-align:right;">QUANTIDADE (KG)</th>               </tr>             </thead>             <tbody>               ${sum.reqList.map(x => `                 <tr>                   <td style="font-family:monospace;font-weight:800;">${x.id}</td>                   <td>${x.class}</td>                   <td style="text-align:right;font-family:monospace;">${fmtDec(x.density, 3)}</td>                   <td style="text-align:right;font-family:monospace;">${fmtDec(x.mfi, 2)}</td>                   <td style="text-align:right;font-family:monospace;">${fmtDec(x.pct, 2)}%</td>                   <td style="text-align:right;font-family:monospace;font-weight:800;">${fmtInt(x.needKg)}</td>                 </tr>               `).join('')}             </tbody>           </table>            <div style="display:grid;grid-template-columns:1fr 1fr;gap:40px;margin-top:34px;text-align:center;">             <div style="border-top:1px solid #000;padding-top:4px;font-weight:800;font-size:8.5px;">               DESENVOLVIMENTO             </div>             <div style="border-top:1px solid #000;padding-top:4px;font-weight:800;font-size:8.5px;">               COORDENADOR DE PRODUÇÃO             </div>           </div>         </div>       `;     }      function updateExtLayer(i, val) {       extruders[i].layerPct = Number(val) || 0;       renderFormulationTab();       renderFispqTab();     }     function updateBlender(ei, bi, field, val) {       extruders[ei].blenders[bi][field] = field === 'pct' ? (Number(val) || 0) : val;       renderFormulationTab();       renderFispqTab();     }      function renderFormulationTab() {       const sum = getFormulationSummary();       document.getElementById('form-kpis').innerHTML = `         <div class="kpi" style="border-left-color:${Math.abs(sum.totalLayerPct - 100) < 0.01 ? 'var(--emerald)' : 'var(--rose)'};">           <div class="kpi-lbl">Soma das Camadas (A–H)</div>           <div class="kpi-num mono">${fmtDec(sum.totalLayerPct, 1)}%</div>           <div class="kpi-sub">${Math.abs(sum.totalLayerPct - 100) < 0.01 ? 'Balanço fechado = 100% ✓' : 'Ajuste para fechar 100%'}</div>         </div>         <div class="kpi" style="border-left-color:var(--navy);">           <div class="kpi-lbl">Densidade Resultante do Filme</div>           <div class="kpi-num mono">${fmtDec(sum.filmDensity, 3)} g/cm³</div>           <div class="kpi-sub">Média harmônica das frações</div>         </div>         <div class="kpi" style="border-left-color:var(--blue);">           <div class="kpi-lbl">Fluidez (MFI) Ponderada</div>           <div class="kpi-num mono">${fmtDec(sum.filmMfi, 2)} g/10'</div>           <div class="kpi-sub">Consolidado A–H</div>         </div>         <div class="kpi" style="border-left-color:${sum.allOk ? 'var(--emerald)' : 'var(--amber)'};">           <div class="kpi-lbl">Disponibilidade no Estoque WMS</div>           <div class="kpi-num">${sum.allOk ? '100% ATENDIDA' : 'VERIFICAR SALDO'}</div>           <div class="kpi-sub">${sum.reqList.length} resina(s) requisitada(s)</div>         </div>       `;        const optHtml = '<option value="">— Vazio —</option>' + RESINS_DB.map(r =>         `<option value="${r.id}">${r.id} [${r.class}] • MFI ${fmtDec(r.mfi,2)} • d ${fmtDec(r.density,3)}</option>`       ).join('');        document.getElementById('extruders-grid').innerHTML = extruders.map((ext, ei) => {         const st = calcExtruderStats(ext);         const isActive = ext.layerPct > 0;         const okSum = Math.abs(st.sumPct - 100) < 0.01;         return `           <div class="ext-card ${isActive ? '' : 'inactive'}">             <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">               <div>                 <span style="font-weight:900;font-size:13px;color:var(--navy);">EXTRUSORA ${ext.letter}</span>                 ${!isActive ? `<div style="font-size:9.5px;color:var(--muted);font-weight:700;">0% — Não imprime no A4</div>` : ''}               </div>               <div style="display:flex;align-items:center;gap:4px;">                 <span style="font-size:10px;font-weight:800;color:var(--muted);">Camada %</span>                 <input type="number" step="0.5" min="0" max="100" value="${ext.layerPct}" class="ctrl mono"                   style="width:58px;padding:3px 5px;font-weight:900;text-align:right;"                   onchange="updateExtLayer(${ei}, this.value)" />               </div>             </div>             <div style="display:flex;justify-content:space-between;font-size:10px;font-weight:800;padding-bottom:4px;border-bottom:1px solid var(--border-soft);">               <span style="color:${!isActive ? 'var(--muted)' : okSum ? 'var(--emerald)' : 'var(--rose)'};">                 Blenders: ${fmtDec(st.sumPct, 0)}% ${isActive ? (okSum ? '✓' : '(!)') : ''}               </span>               <span class="mono" style="color:var(--navy);">                 d ${fmtDec(st.density,3)} • MFI ${fmtDec(st.mfi,2)}               </span>             </div>             ${ext.blenders.map((b, bi) => {               const blKg = (opMeta.peso * ext.layerPct * b.pct) / 10000;               return `                 <div class="bl-row">                   <div class="bl-badge ${b.resin && b.pct > 0 ? 'active-bl' : ''}">B${bi+1}</div>                   <select class="ctrl" style="padding:3px 4px;font-size:10.2px;" onchange="updateBlender(${ei},${bi},'resin',this.value)">                     ${optHtml.replace(`value="${b.resin}"`, `value="${b.resin}" selected`)}                   </select>                   <input type="number" min="0" max="100" step="1" value="${b.pct}" class="ctrl mono"                     style="padding:3px 4px;font-size:10.5px;text-align:right;"                     onchange="updateBlender(${ei},${bi},'pct',this.value)" />                   <div class="mono" style="font-size:9.8px;text-align:right;font-weight:700;color:var(--text-sec);">                     ${fmtInt(blKg)}kg                   </div>                 </div>               `;             }).join('')}           </div>         `;       }).join('');        document.getElementById('tbody-form-req').innerHTML = sum.reqList.map(x => `         <tr>           <td class="mono" style="font-weight:900;">${x.id}</td>           <td>${x.class}</td>           <td class="text-right mono">${fmtDec(x.mfi, 2)}</td>           <td class="text-right mono">${fmtDec(x.density, 3)}</td>           <td class="text-right mono" style="font-weight:800;">${fmtDec(x.pct, 2)}%</td>           <td class="text-right mono" style="font-weight:900;">${fmtInt(x.needKg)} kg</td>           <td class="text-right mono">${fmtInt(x.stockKg)} kg</td>           <td class="text-center">             <span class="pill-badge" style="background:${x.ok ? '#dcfce7' : '#fee2e2'};color:${x.ok ? '#166534' : '#991b1b'};">               ${x.ok ? 'DISPONÍVEL' : 'INSUFICIENTE'}             </span>           </td>         </tr>       `).join('') || '<tr><td colspan="8" class="text-center" style="color:var(--muted);padding:14px;">Nenhuma resina ativa nos blenders.</td></tr>';        const a4Html = buildA4Html(sum);       document.getElementById('a4LivePreview').innerHTML = a4Html;       document.getElementById('a4PrintWrapper').innerHTML = a4Html;       document.getElementById('fispq-count-pill').textContent = sum.reqList.length;     }      function printSinglePageA4() {       const sum = getFormulationSummary();       document.getElementById('a4PrintWrapper').innerHTML = buildA4Html(sum);       setTimeout(() => window.print(), 80);     }
-     function renderFispqTab() {       const sum = getFormulationSummary();       const grid = document.getElementById('fispq-cards-grid');       if (sum.reqList.length === 0) {         grid.innerHTML = '<div style="grid-column:1/-1;color:var(--muted);padding:18px;text-align:center;">Ative pelo menos uma resina na Aba 3 (Formulação) para visualizar a FISPQ correspondente.</div>';         return;       }       grid.innerHTML = sum.reqList.map(x => {         const r = RESINS_DB.find(z => z.id === x.id);         return `           <div style="border:1.5px solid var(--border);border-radius:12px;padding:12px;background:#f8fafc;">             <div style="display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid var(--border);padding-bottom:6px;margin-bottom:8px;">               <div>                 <div class="mono" style="font-weight:900;font-size:13px;color:var(--navy);">${x.id}</div>                 <div style="font-size:11px;color:var(--muted);">${x.class} • ${r ? r.supplier : 'Petroquímica'}</div>               </div>               <span class="pill-badge" style="background:#dcfce7;color:#166534;">NÃO CLASSIFICADO (GHS)</span>             </div>             <div style="font-size:11.5px;line-height:1.45;color:var(--text-sec);">               <div><strong>Estado físico:</strong> Sólido (pellets termoplásticos)</div>               <div><strong>Densidade / MFI:</strong> ${fmtDec(x.density, 3)} g/cm³ • ${fmtDec(x.mfi, 2)} g/10'</div>               <div><strong>EPI Recomendado:</strong> Óculos de segurança, luvas térmicas (material fundido), calçado fechado.</div>               <div><strong>Combate a Incêndio:</strong> Pó químico seco, CO₂ ou neblina de água.</div>             </div>           </div>         `;       }).join('');     }          // Inicialização do conteúdo público.
+     function renderFispqTab() {       const sum = getFormulationSummary();       const grid = document.getElementById('fispq-cards-grid');       if (sum.reqList.length === 0) {         grid.innerHTML = '<div style="grid-column:1/-1;color:var(--muted);padding:18px;text-align:center;">Ative pelo menos uma resina na Aba 3 (Formulação) para visualizar a FISPQ correspondente.</div>';         return;       }       grid.innerHTML = sum.reqList.map(x => {         const r = RESINS_DB.find(z => z.id === x.id);         return `           <div style="border:1.5px solid var(--border);border-radius:12px;padding:12px;background:#f8fafc;">             <div style="display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid var(--border);padding-bottom:6px;margin-bottom:8px;">               <div>                 <div class="mono" style="font-weight:900;font-size:13px;color:var(--navy);">${x.id}</div>                 <div style="font-size:11px;color:var(--muted);">${x.class} • ${r ? r.supplier : 'Petroquímica'}</div>               </div>               <span class="pill-badge" style="background:#dcfce7;color:#166534;">NÃO CLASSIFICADO (GHS)</span>             </div>             <div style="font-size:11.5px;line-height:1.45;color:var(--text-sec);">               <div><strong>Estado físico:</strong> Sólido (pellets termoplásticos)</div>               <div><strong>Densidade / MFI:</strong> ${fmtDec(x.density, 3)} g/cm³ • ${fmtDec(x.mfi, 2)} g/10'</div>               <div><strong>EPI Recomendado:</strong> Óculos de segurança, luvas térmicas (material fundido), calçado fechado.</div>               <div><strong>Combate a Incêndio:</strong> Pó químico seco, CO₂ ou neblina de água.</div>             </div>           </div>         `;       }).join('');     }               function findWorkbookColumn(headers, candidates, excluded = []) {
+       const usable = headers.map((header, index) => ({ header, index }))
+         .filter(item => !excluded.some(term => item.header.includes(term)));
+       for (const candidate of candidates) {
+         const exact = usable.find(item => item.header === candidate);
+         if (exact) return exact.index;
+       }
+       for (const candidate of candidates) {
+         const partial = usable.find(item => item.header.includes(candidate));
+         if (partial) return partial.index;
+       }
+       return -1;
+     }
+
+     function normalizeWorkbookPath(target) {
+       const parts = target.startsWith('/') ? [] : ['xl'];
+       target.split('/').forEach(part => {
+         if (!part || part === '.') return;
+         if (part === '..') parts.pop();
+         else parts.push(part);
+       });
+       return parts.join('/');
+     }
+
+     function workbookWorksheetPaths(parser, workbookXml, relationsXml) {
+       if (!workbookXml) return ['xl/worksheets/sheet1.xml'];
+       const workbook = parser.parseFromString(workbookXml, 'application/xml');
+       const relations = parser.parseFromString(relationsXml || '', 'application/xml');
+       const relationshipMap = new Map();
+       Array.from(relations.getElementsByTagNameNS('*', 'Relationship')).forEach(relation => {
+         relationshipMap.set(relation.getAttribute('Id'), relation.getAttribute('Target'));
+       });
+       const paths = Array.from(workbook.getElementsByTagNameNS('*', 'sheet'))
+         .map(sheet => {
+           const relationshipId = sheet.getAttribute('r:id') ||
+             Array.from(sheet.attributes).find(attribute => attribute.localName === 'id')?.value;
+           const target = relationshipMap.get(relationshipId);
+           return target ? normalizeWorkbookPath(target) : null;
+         })
+         .filter(Boolean);
+       return paths.length ? paths : ['xl/worksheets/sheet1.xml'];
+     }
+
+     function parseWorkbookNumberFormats(parser, stylesXml) {
+       if (!stylesXml) return [];
+       const styles = parser.parseFromString(stylesXml, 'application/xml');
+       const customFormats = new Map(
+         Array.from(styles.getElementsByTagNameNS('*', 'numFmt'))
+           .map(format => [format.getAttribute('numFmtId'), format.getAttribute('formatCode')])
+       );
+       const cellFormats = styles.getElementsByTagNameNS('*', 'cellXfs')[0];
+       if (!cellFormats) return [];
+       return Array.from(cellFormats.getElementsByTagNameNS('*', 'xf')).map(format =>
+         customFormats.get(format.getAttribute('numFmtId')) || ''
+       );
+     }
+
+     function parseWorkbookSheetRows(parser, sheetXml, sharedStrings, numberFormats) {
+       const sheet = parser.parseFromString(sheetXml, 'application/xml');
+       if (sheet.querySelector('parsererror')) throw new Error('A aba XLSX contém XML inválido.');
+       const rows = Array.from(sheet.getElementsByTagNameNS('*', 'row')).map(rowElement => {
+         const values = [];
+         Array.from(rowElement.getElementsByTagNameNS('*', 'c')).forEach(cell => {
+           const reference = cell.getAttribute('r') || '';
+           const column = reference ? parseXlsxColIndex(reference) : values.length;
+           const type = cell.getAttribute('t');
+           let value = cell.getElementsByTagNameNS('*', 'v')[0]?.textContent || '';
+           let text = value;
+           if (type === 's') text = sharedStrings[Number(value)] || '';
+           else if (type === 'inlineStr') {
+             text = Array.from(cell.getElementsByTagNameNS('*', 't'))
+               .map(node => node.textContent || '').join('');
+           } else if (type === 'e') text = '';
+           else if ((!type || type === 'n') && /^\d+$/.test(value)) {
+             const format = numberFormats[Number(cell.getAttribute('s') || 0)] || '';
+             const zeroMask = format.split(';')[0].replace(/["\\]/g, '');
+             if (/^0{2,}$/.test(zeroMask)) text = value.padStart(zeroMask.length, '0');
+           }
+           values[column] = text;
+         });
+         return values;
+       }).filter(row => row.some(value => String(value || '').trim()));
+
+       const columnMap = rows.slice(0, 30).map((row, index) => {
+         const headers = row.map(value => normHeader(value));
+         const material = findWorkbookColumn(headers, ['resina', 'material', 'grade', 'produto']);
+         const quantity = findWorkbookColumn(headers, ['quantidade kg', 'qtde kg', 'qtd kg', 'quantidade', 'qtde', 'qtd', 'saldo', 'peso', 'kg']);
+         const lot = findWorkbookColumn(
+           headers,
+           ['lote resina', 'lote do material', 'lote material', 'numero do lote', 'numero lote', 'lote'],
+           ['sacaria', 'embalagem']
+         );
+         const apara = findWorkbookColumn(headers, ['apara']);
+         const recovered = findWorkbookColumn(headers, ['recuperado', 'recup']);
+         return { index, headers, material, quantity, lot, apara, recovered };
+       }).find(columns => columns.material >= 0 &&
+         (columns.quantity >= 0 || columns.lot >= 0 || columns.apara >= 0 || columns.recovered >= 0));
+
+       if (!columnMap) return [];
+
+       const columns = {
+         material: columnMap.material,
+         classification: findWorkbookColumn(columnMap.headers, ['classificacao', 'classe', 'familia', 'tipo']),
+         supplier: findWorkbookColumn(columnMap.headers, ['fornecedor', 'petroquimica', 'fabricante']),
+         location: findWorkbookColumn(columnMap.headers, ['quadra', 'endereco', 'localizacao', 'local', 'rua']),
+         quantity: columnMap.quantity,
+         mfi: findWorkbookColumn(columnMap.headers, ['mfi', 'fluidez']),
+         density: findWorkbookColumn(columnMap.headers, ['densidade', 'dens']),
+         lot: columnMap.lot,
+         bag: findWorkbookColumn(columnMap.headers, ['lote sacaria', 'sacaria', 'lote embalagem', 'embalagem']),
+         apara: columnMap.apara,
+         recovered: columnMap.recovered
+       };
+
+       const previous = {};
+       return rows.slice(columnMap.index + 1).map(row => {
+         const imported = {
+           material: String(row[columns.material] || '').trim(),
+           classification: columns.classification >= 0 ? String(row[columns.classification] || '').trim() : '',
+           supplier: columns.supplier >= 0 ? String(row[columns.supplier] || '').trim() : '',
+           location: columns.location >= 0 ? String(row[columns.location] || '').trim().toUpperCase() : '',
+           quantity: columns.quantity >= 0 ? parseNumberPtBr(row[columns.quantity]) : NaN,
+           mfi: columns.mfi >= 0 ? parseNumberPtBr(row[columns.mfi]) : NaN,
+           density: columns.density >= 0 ? parseNumberPtBr(row[columns.density]) : NaN,
+           lot: columns.lot >= 0 ? String(row[columns.lot] || '').trim() : '',
+           bag: columns.bag >= 0 ? String(row[columns.bag] || '').trim() : '',
+           apara: columns.apara >= 0 ? parseNumberPtBr(row[columns.apara]) : NaN,
+           recovered: columns.recovered >= 0 ? parseNumberPtBr(row[columns.recovered]) : NaN
+         };
+         if (!imported.material && !Number.isFinite(imported.quantity) &&
+             !Number.isFinite(imported.apara) && !Number.isFinite(imported.recovered)) return null;
+         ['material', 'classification', 'supplier', 'location', 'lot', 'bag'].forEach(field => {
+           if (imported[field]) previous[field] = imported[field];
+           else if (Number.isFinite(imported.quantity)) imported[field] = previous[field] || '';
+         });
+         return imported;
+       }).filter(Boolean);
+     }
+
+     function applyWorkbookRows(importedRows, filename) {
+       const stock = new Map();
+       const lots = new Map();
+       const aparas = new Map();
+       const materialsWithLotBalances = new Set(
+         importedRows
+           .filter(row => row.material && row.lot && Number.isFinite(row.quantity))
+           .map(row => `${row.material.toLocaleLowerCase('pt-BR')}\u0000${(row.location || 'QUADRA A1').toLocaleLowerCase('pt-BR')}`)
+       );
+
+       importedRows.forEach(row => {
+         const materialKey = row.material.toLocaleLowerCase('pt-BR');
+         const location = row.location || 'QUADRA A1';
+         const stockKey = `${materialKey}\u0000${location.toLocaleLowerCase('pt-BR')}`;
+         if (row.material && Number.isFinite(row.quantity) &&
+             (!materialsWithLotBalances.has(stockKey) || row.lot)) {
+           const key = `${materialKey}\u0000${location.toLocaleLowerCase('pt-BR')}`;
+           const entry = stock.get(key) || { ...row, location, quantity: 0 };
+           entry.quantity += row.quantity;
+           if (row.classification) entry.classification = row.classification;
+           if (row.supplier) entry.supplier = row.supplier;
+           if (Number.isFinite(row.mfi)) entry.mfi = row.mfi;
+           if (Number.isFinite(row.density)) entry.density = row.density;
+           stock.set(key, entry);
+         }
+
+         if (row.material && row.lot && Number.isFinite(row.quantity)) {
+           const key = [row.lot, row.bag, materialKey, location]
+             .map(value => value.toLocaleLowerCase('pt-BR')).join('\u0000');
+           const entry = lots.get(key) || { ...row, location, quantity: 0 };
+           entry.quantity += row.quantity;
+           lots.set(key, entry);
+         }
+
+         if ((row.material || row.location) &&
+             (Number.isFinite(row.apara) || Number.isFinite(row.recovered))) {
+           const name = row.material || 'Produto Importado';
+           const key = `${name.toLocaleLowerCase('pt-BR')}\u0000${location.toLocaleLowerCase('pt-BR')}`;
+           const entry = aparas.get(key) || { name, location, apara: 0, recovered: 0 };
+           if (Number.isFinite(row.apara)) entry.apara += row.apara;
+           if (Number.isFinite(row.recovered)) entry.recovered += row.recovered;
+           aparas.set(key, entry);
+         }
+       });
+
+       if (stock.size === 0 && lots.size === 0 && aparas.size === 0) {
+         showToast('Nenhuma linha de estoque, lote ou aparas reconhecida. Confira os cabeçalhos da planilha.');
+         return;
+       }
+
+       if (stock.size > 0) {
+         const rows = [['Resina', 'Classificacao', 'Fornecedor', 'Quadra', 'Qtde_kg', 'MFI', 'Densidade']];
+         stock.forEach(row => rows.push([
+           row.material, row.classification, row.supplier, row.location,
+           row.quantity, row.mfi, row.density
+         ]));
+         applyImportedRows(rows, filename);
+       }
+
+       if (lots.size > 0) {
+         LOTS_DB.splice(0, LOTS_DB.length, ...Array.from(lots.values()).map(row => ({
+           loteResina: row.lot,
+           loteSacaria: row.bag || '—',
+           resina: row.material,
+           quadra: row.location,
+           kg: row.quantity
+         })));
+      } else if (stock.size > 0) {
+         LOTS_DB.splice(0, LOTS_DB.length);
+      }
+      if (lots.size > 0 || stock.size > 0) {
+         state.lotResina.clear();
+         state.lotSacaria.clear();
+         state.lotQuick = '';
+         const lotSearch = document.getElementById('lot-quick-search');
+         if (lotSearch) lotSearch.value = '';
+       }
+
+       aparas.forEach(row => {
+         const existing = APARA_STOCK_DB.find(item =>
+           item.produto.toLocaleLowerCase('pt-BR') === row.name.toLocaleLowerCase('pt-BR')
+         );
+         if (existing) {
+           existing.aparaKg = row.apara;
+           existing.recuperadoKg = row.recovered;
+           existing.quadra = row.location;
+         } else {
+           APARA_STOCK_DB.push({
+             produto: row.name,
+             quadra: row.location,
+             aparaKg: row.apara,
+             recuperadoKg: row.recovered
+           });
+         }
+       });
+
+       if (stock.size === 0) {
+         document.getElementById('hdr-source').textContent = filename;
+         document.getElementById('importStatusBanner').textContent =
+           `✓ Planilha "${filename}" importada: ${lots.size} registro(s) de lote e ${aparas.size} registro(s) de aparas.`;
+         document.getElementById('importStatusBanner').classList.remove('hidden');
+       } else {
+         document.getElementById('importStatusBanner').textContent +=
+           ` • ${lots.size ? `${lots.size} registro(s) de lote importado(s)` : 'nenhuma coluna de lote reconhecida'}${aparas.size ? ` • ${aparas.size} registro(s) de aparas` : ''}.`;
+       }
+       renderTab1();
+       renderTdsTab();
+       renderFormulationTab();
+       renderFispqTab();
+     }
+
+     async function processUploadedFile(file) {
+       const filename = file.name || 'planilha';
+       const lower = filename.toLowerCase();
+       const importStatus = document.getElementById('importStatusBanner');
+       if (importStatus) {
+         importStatus.textContent = '';
+         importStatus.classList.add('hidden');
+       }
+       if (lower.endsWith('.xls') && !lower.endsWith('.xlsx')) {
+         showToast('O formato .xls antigo não é compatível. Abra no Excel e salve como .xlsx.');
+         return;
+       }
+       if (!lower.endsWith('.xlsx')) {
+         const reader = new FileReader();
+         reader.onload = event => {
+           const text = String(event.target.result || '').replace(/^\uFEFF/, '');
+           const firstLine = text.split(/\r?\n/)[0] || '';
+           const separator = firstLine.includes(';') ? ';' : firstLine.includes('\t') ? '\t' : ',';
+           const rows = text.split(/\r?\n/).map(line => line.trim()).filter(Boolean)
+             .map(line => line.split(separator).map(cell => cell.trim().replace(/^"|"$/g, '')));
+           applyImportedRows(rows, filename);
+         };
+         reader.onerror = () => showToast(`Não foi possível ler "${filename}".`);
+         reader.readAsText(file, 'utf-8');
+         return;
+       }
+
+       try {
+         const parser = new DOMParser();
+         const buffer = await file.arrayBuffer();
+         const sharedXml = await readZipEntryText(buffer, 'xl/sharedStrings.xml');
+         const stylesXml = await readZipEntryText(buffer, 'xl/styles.xml');
+         const sharedStrings = [];
+         const numberFormats = parseWorkbookNumberFormats(parser, stylesXml);
+         if (sharedXml) {
+           const sharedDoc = parser.parseFromString(sharedXml, 'application/xml');
+           Array.from(sharedDoc.getElementsByTagNameNS('*', 'si')).forEach(item => {
+             sharedStrings.push(Array.from(item.getElementsByTagNameNS('*', 't'))
+               .map(text => text.textContent || '').join(''));
+           });
+         }
+
+         const workbookXml = await readZipEntryText(buffer, 'xl/workbook.xml');
+         const relationsXml = await readZipEntryText(buffer, 'xl/_rels/workbook.xml.rels');
+         const worksheetPaths = workbookWorksheetPaths(parser, workbookXml, relationsXml);
+         const importedRows = [];
+         for (const path of worksheetPaths) {
+           const sheetXml = await readZipEntryText(buffer, path);
+           if (sheetXml) {
+             importedRows.push(...parseWorkbookSheetRows(parser, sheetXml, sharedStrings, numberFormats));
+           }
+         }
+         applyWorkbookRows(importedRows, filename);
+       } catch (error) {
+         console.error('Falha ao importar arquivo XLSX:', error);
+         showToast('Não foi possível ler a planilha .xlsx. Verifique se o arquivo está íntegro.');
+       }
+     }
+
+     // Inicialização do conteúdo público.
     (function boot() {
+       const excelInput = document.getElementById('excelFileInput');
+       if (excelInput) excelInput.accept = '.xlsx,.csv,.tsv,.txt';
+       const importHint = document.querySelector('#excelDropzone > div > div:nth-child(2)');
+       if (importHint) {
+         importHint.textContent =
+           'Importa todas as abas do Excel .xlsx e consolida materiais, quadras e lotes. Arquivos .xls antigos devem ser salvos como .xlsx.';
+       }
       applyPreset('stretch8');
       renderTab1();
       renderTdsTab();
